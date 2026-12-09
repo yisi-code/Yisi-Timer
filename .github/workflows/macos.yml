@@ -1,0 +1,69 @@
+# macOS 版：打 .app 与 .dmg，并在 macOS 机器上跑自检、截图。
+# 只在推 feat/macos-* 分支或手动触发时运行，不碰 main 的发版流程。
+# 产物（Actions 页的 Artifacts）：
+#   yisi-timer-mac-dmg   yisi-定时工具.dmg（签名清单用这个名字）与 yisi-timer-mac-<版本>.dmg（上传发版用的 ASCII 名）
+#   yisi-timer-mac-check 自检截图与日志
+name: macOS 构建
+
+on:
+  push:
+    branches: ['feat/macos-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest          # Apple Silicon；Intel 版暂不打
+    timeout-minutes: 30
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
+      - name: 安装依赖（与 Windows 打包用的版本一致）
+        run: python -m pip install PyQt5==5.15.11 pyinstaller==6.22.3 zhdate==0.1 cryptography==50.0.2
+
+      - name: 源码自检
+        run: python ci/mac_smoke.py source ci-out/source
+
+      - name: 打包 .app
+        run: python -m PyInstaller --noconfirm --clean "yisi-定时工具-mac.spec"
+
+      - name: 核对程序包签名（PyInstaller 自动做的 ad-hoc 签名，Apple Silicon 上没有签名跑不起来）
+        run: codesign --verify --deep --strict --verbose=2 "dist/yisi-定时工具.app"
+
+      - name: 打包版自检
+        run: python ci/mac_smoke.py bundle ci-out/bundle "dist/yisi-定时工具.app"
+
+      - name: 打 .dmg
+        run: |
+          set -euo pipefail
+          VERSION=$(python -c "import re; print(re.search(r'^APP_VERSION = \"([^\"]+)\"', open('warningwork.py', encoding='utf-8').read(), re.M).group(1))")
+          mkdir -p dmg-stage
+          cp -R "dist/yisi-定时工具.app" dmg-stage/
+          ln -s /Applications dmg-stage/Applications
+          hdiutil create -volname "yisi-定时工具" -srcfolder dmg-stage -ov -format UDZO "dist/yisi-定时工具.dmg"
+          hdiutil verify "dist/yisi-定时工具.dmg"
+          cp "dist/yisi-定时工具.dmg" "dist/yisi-timer-mac-${VERSION}.dmg"
+          shasum -a 256 dist/*.dmg | tee ci-out/dmg-sha256.txt
+          ls -l dist/*.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yisi-timer-mac-dmg
+          path: dist/*.dmg
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: yisi-timer-mac-check
+          path: ci-out/
+          if-no-files-found: warn

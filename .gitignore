@@ -14,6 +14,10 @@ build/
 dist/
 *.manifest
 
+# macOS CI 的中间产物
+ci-out/
+dmg-stage/
+
 # 运行期文件
 *.log
 shutdown_guard.log
