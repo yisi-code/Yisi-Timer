@@ -209,7 +209,11 @@ def run_source(out):
     for left, right in zip(boxes, boxes[1:]):
         check(left.geometry().right() < right.geometry().left(),
               f"勾选框「{left.text()}」与「{right.text()}」不重叠（{left.geometry().right()} < {right.geometry().left()}）")
-    grab(prefs, "02-设置-文件夹与卸载.png")
+    grab(prefs, "02-设置-顶部.png")
+    bar = prefs.scroll.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    pump(0.5)
+    grab(prefs, "02b-设置-文件夹与卸载.png")
     prefs.close()
     about = w.open_about(home_window)
     about._on_checked({"version": "9.9.9"})
