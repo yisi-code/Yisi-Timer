@@ -921,7 +921,7 @@ def run_uninstall(parent=None, assume_yes=False):
     return True
 
 # -------------------- 关于与自动更新 --------------------
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.4.0"
 APP_REPO_GITHUB = "yisi-code/Yisi-Timer"
 APP_REPO_GITEE = "yisi-code/yisi-timer"  # Gitee 路径只允许字母数字，显示名仍是「yisi-定时工具」
 APP_HOME_URL = f"https://github.com/{APP_REPO_GITHUB}"
