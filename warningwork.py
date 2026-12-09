@@ -34,6 +34,14 @@ import ssl
 import ctypes
 import ctypes.wintypes
 
+# macOS 的系统交互（配置目录、自启、关机、提醒置顶、卸载）在 platform_mac；Windows 的留在本文件原处
+IS_MAC = sys.platform == 'darwin'
+if IS_MAC:
+    import platform_mac
+# 界面字体：Windows 用微软雅黑，macOS 没有这套字体，用系统自带的苹方
+UI_FONT = 'PingFang SC' if IS_MAC else 'Microsoft YaHei UI'
+ICON_FONT = 'PingFang SC' if IS_MAC else 'Microsoft YaHei'
+
 try:
     from zhdate import ZhDate
 except Exception:  # 缺依赖时退化为只显示公历
@@ -41,6 +49,9 @@ except Exception:  # 缺依赖时退化为只显示公历
 
 # -------------------- 配置路径（始终在程序同目录） --------------------
 def get_config_path():
+    if IS_MAC:
+        # .app 包里不能写文件：配置放到用户的 Application Support，首次运行时补上默认配置
+        return os.path.join(platform_mac.prepare_config_dir(), "reminder_times.json")
     if getattr(sys, 'frozen', False):
         base_dir = os.path.dirname(sys.executable)
     else:
@@ -550,6 +561,8 @@ def migrate_legacy():
 
 # -------------------- 开机自启 --------------------
 def get_startup_folder():
+    if IS_MAC:
+        return platform_mac.launch_agents_dir()
     try:
         CSIDL_STARTUP = 7
         buf = ctypes.create_unicode_buffer(ctypes.wintypes.MAX_PATH)
@@ -571,10 +584,15 @@ def _legacy_shortcut_paths():
     return [os.path.join(get_startup_folder(), name) for name in LEGACY_SHORTCUT_NAMES]
 
 def is_startup_enabled():
+    if IS_MAC:
+        return os.path.exists(platform_mac.launch_agent_path())
     return os.path.exists(get_shortcut_path()) or any(
         os.path.exists(path) for path in _legacy_shortcut_paths())
 
 def create_shortcut():
+    if IS_MAC:
+        platform_mac.write_launch_agent(platform_mac.launch_command(__file__))
+        return True
     shortcut_path = get_shortcut_path()
     if getattr(sys, 'frozen', False):
         target_path = sys.executable
@@ -609,7 +627,22 @@ $Shortcut.Save()
                    capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
     return True
 
+def refresh_launch_agent():
+    """macOS：已开自启但 .app 挪过位置时，把启动项里的路径改成现在的位置（Windows 快捷方式不用管）"""
+    if not IS_MAC or not is_startup_enabled():
+        return
+    command = platform_mac.launch_command(__file__)
+    if platform_mac.read_launch_agent_command() != command:
+        try:
+            platform_mac.write_launch_agent(command)
+            _log(f"已更正登录启动项：{' '.join(command)}")
+        except OSError as exc:
+            _log(f"更正登录启动项失败：{exc}")
+
 def delete_shortcut():
+    if IS_MAC:
+        platform_mac.remove_launch_agent()
+        return True
     for path in [get_shortcut_path()] + _legacy_shortcut_paths():
         if os.path.exists(path):
             os.remove(path)
@@ -723,8 +756,10 @@ def _desktop_dirs():
     return dirs
 
 def shortcut_files():
-    """开机启动和桌面上可能存在的快捷方式（含旧名字），去重后返回"""
-    names = (SHORTCUT_NAME,) + LEGACY_SHORTCUT_NAMES
+    """开机启动和桌面上可能存在的快捷方式（含旧名字），去重后返回；macOS 上只有登录启动项"""
+    if IS_MAC:
+        return [platform_mac.launch_agent_path()]
+    names =(SHORTCUT_NAME,) + LEGACY_SHORTCUT_NAMES
     paths = [get_shortcut_path()] + _legacy_shortcut_paths()
     for folder in _desktop_dirs():
         paths.extend(os.path.join(folder, name) for name in names)
@@ -793,6 +828,9 @@ def schedule_self_delete():
     """
     if not getattr(sys, 'frozen', False):
         return False
+    if IS_MAC:
+        # macOS 的程序是 .app 包，配置在别处（已逐个删掉），这里只删程序包本身
+        return platform_mac.schedule_bundle_delete(platform_mac.app_bundle(), os.getpid())
     exe = sys.executable
     folder = app_dir()
     script = (
@@ -828,9 +866,13 @@ def run_uninstall(parent=None, assume_yes=False):
         lines.extend(f"· {path}" for path in existing)
     else:
         lines.append("· （没有找到快捷方式与配置文件）")
-    if frozen:
-        lines.append(f"· 程序目录：{app_dir()}")
-    lines.append("· 注册表中的卸载信息")
+    if IS_MAC:
+        if frozen:
+            lines.append(f"· 程序：{platform_mac.app_bundle()}")
+    else:
+        if frozen:
+            lines.append(f"· 程序目录：{app_dir()}")
+        lines.append("· 注册表中的卸载信息")
     lines.extend(["", "删除后不可恢复。"])
 
     if not assume_yes:
@@ -858,19 +900,28 @@ def run_uninstall(parent=None, assume_yes=False):
             os.rmdir(copy_dir)      # 只删空文件夹：里面还有别的东西就留着
         except OSError:
             pass
+    if IS_MAC:
+        try:
+            os.rmdir(app_dir())     # macOS 的配置目录只放我们的文件，删空了就把目录也删掉
+        except OSError:
+            pass
     if frozen and not schedule_self_delete():
-        failures.append(f"{app_dir()}：（无法安排自动删除，请手动删除该目录）")
+        failures.append(f"{platform_mac.app_bundle() if IS_MAC else app_dir()}："
+                        "（无法安排自动删除，请手动删除）")
 
     if not assume_yes:
         if failures:
             notify(parent, "卸载未完全完成", "以下内容没能删除：\n" + "\n".join(failures))
+        elif IS_MAC:
+            notify(parent, "已卸载", "配置、日志、登录启动项已清空。" +
+                   ("\n程序会在退出后自动删除。" if frozen else ""))
         else:
             notify(parent, "已卸载", "配置、日志、快捷方式、注册表信息已清空。" +
                    ("\n程序文件会在退出后自动删除。" if frozen else ""))
     return True
 
 # -------------------- 关于与自动更新 --------------------
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.4.0"
 APP_REPO_GITHUB = "yisi-code/Yisi-Timer"
 APP_REPO_GITEE = "yisi-code/yisi-timer"  # Gitee 路径只允许字母数字，显示名仍是「yisi-定时工具」
 APP_HOME_URL = f"https://github.com/{APP_REPO_GITHUB}"
@@ -884,7 +935,8 @@ APP_MAIL = "xiejing0520@petalmail.com"
 APP_DIR_NAME = "倚肆工具"
 
 UPDATE_HEADER = "yisi-timer update v1"
-UPDATE_ASSET = f"安装 {APP_NAME}.exe"
+# 签名清单里 file: 记的名字；macOS 发的是 .dmg（附件上传时另起 ASCII 名，见 _pick_asset）
+UPDATE_ASSET = f"{APP_NAME}.dmg" if IS_MAC else f"安装 {APP_NAME}.exe"
 UPDATE_MANIFEST = UPDATE_ASSET + ".sig"
 # P-256 公钥（X、Y 各 32 字节）；私钥只在维护者本机，不进仓库
 UPDATE_PUBLIC_KEY = ("142a9ebbb7003143f6715b7714a112e74ef989b5899bb59d1309139986744076"
@@ -971,14 +1023,17 @@ def describe_update_error(exc):
 
 
 def _pick_asset(assets, want_sig):
-    """按扩展名挑资产：两个平台的发版都可能改写中文文件名，不能只按名字匹配"""
+    """按扩展名挑资产：两个平台的发版都可能改写中文文件名，不能只按名字匹配。
+
+    同一个发版里同时有 Windows 的 .exe 与 macOS 的 .dmg，只挑本平台的那一对。
+    注意 v1.3.2 及以前的客户端是「排序后第一个 .sig」，所以 macOS 附件要起名
+    yisi-timer-mac-<版本>.dmg(.sig)，排在 yisi-timer-<版本>.exe.sig 之后，老客户端才不会拿错。
+    """
+    suffix = ".dmg" if IS_MAC else ".exe"
+    if want_sig:
+        suffix += ".sig"
     for name in sorted(assets):
-        lower = name.lower()
-        if lower.endswith(".exe.sig") or lower.endswith(".sig"):
-            if want_sig:
-                return assets[name]
-            continue
-        if not want_sig and lower.endswith(".exe"):
+        if name.lower().endswith(suffix):
             return assets[name]
     return None
 
@@ -1213,7 +1268,7 @@ def create_icon():
     painter.setPen(QPen(QColor(255, 255, 255, 70), 2))
     painter.drawRoundedRect(8, 8, 112, 112, 28, 28)
     painter.setPen(on_accent)
-    painter.setFont(QFont("Microsoft YaHei", 54, QFont.DemiBold))
+    painter.setFont(QFont(ICON_FONT, 54, QFont.DemiBold))
     painter.drawText(pixmap.rect(), Qt.AlignCenter, "卡")
     painter.end()
     return QIcon(pixmap)
@@ -1641,7 +1696,31 @@ TRANSLATIONS = {
     "清单里的文件名不符": "the file name in the manifest does not match",
     "安装包大小与清单不符": "the installer size does not match the manifest",
     "安装包校验值不符": "the installer checksum does not match",
+    # ---- macOS 专有文案 ----
+    "配置目录": "Settings folder",
+    "登录启动项": "Login item",
+    "提醒与分类（reminders.json、categories.json）、显示设置（reminder_options.json）和关机日志都在这里。":
+        "Reminders and categories (reminders.json, categories.json), display settings "
+        "(reminder_options.json) and the shutdown log are all here.",
+    "开机自启用的启动项（LaunchAgent）放在这里。": "The autostart login item (LaunchAgent) is kept here.",
+    "在访达里打开": "Show in Finder",
+    "会删除全部提醒配置与日志、登录启动项，然后删除程序本身；删除后不可恢复。":
+        "This removes all reminder settings and logs and the login item, then deletes the app. "
+        "It cannot be undone.",
+    "前往下载": "Go to download",
+    "发现新版本 {0}（当前 {1}），点「前往下载」到发布页下载新的 .dmg，打开后拖进「应用程序」替换即可。":
+        "Version {0} is available (current {1}). Click \"Go to download\" to get the new .dmg from the "
+        "release page, open it and drag the app into Applications to replace this one.",
+    "发现新版本 {0}（当前 {1}）。点「前往下载」打开发布页，下载新的 .dmg 后拖进「应用程序」替换即可；提醒、分类与设置都保留。":
+        "Version {0} is available (current {1}). Click \"Go to download\" to open the release page, download "
+        "the new .dmg and drag the app into Applications; reminders, categories and settings are kept.",
 }
+if IS_MAC:
+    # 同一句中文在 macOS 上英文说法不同
+    TRANSLATIONS.update({
+        "开机自启": "Start at login",
+        "✓ 开机自启": "✓ Start at login",
+    })
 
 import re as _re
 
@@ -1981,7 +2060,13 @@ class ReminderWindow(QWidget):
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAutoFillBackground(False)
-        self.showFullScreen()
+        if IS_MAC:
+            # macOS 的 showFullScreen 会新开一个桌面空间并播放切换动画；改成无边框窗口铺满屏幕，
+            # 显示后再由 platform_mac 提到菜单栏之上、在所有桌面空间（含别的程序的全屏）都可见
+            self.setGeometry(QApplication.primaryScreen().geometry())
+            self.show()
+        else:
+            self.showFullScreen()
 
         screen = QApplication.primaryScreen().geometry()
         sw, sh = screen.width(), screen.height()
@@ -2072,7 +2157,7 @@ class ReminderWindow(QWidget):
 
         badge_label = QLabel(badge, card)
         badge_label.setObjectName('badge')
-        badge_font = QFont('Microsoft YaHei UI')
+        badge_font = QFont(UI_FONT)
         badge_font.setPixelSize(badge_px)
         badge_font.setWeight(QFont.DemiBold)
         badge_font.setLetterSpacing(QFont.AbsoluteSpacing, 4)
@@ -2093,7 +2178,7 @@ class ReminderWindow(QWidget):
             extra_label.setObjectName('subtitle')
             extra_label.setAlignment(Qt.AlignHCenter)
             extra_label.setWordWrap(True)
-            extra_font = QFont('Microsoft YaHei UI')
+            extra_font = QFont(UI_FONT)
             extra_font.setPixelSize(extra_px)
             extra_label.setFont(extra_font)
             inner.addWidget(extra_label)
@@ -2103,7 +2188,7 @@ class ReminderWindow(QWidget):
             hint_label.setObjectName('footnote')
             hint_label.setAlignment(Qt.AlignHCenter)
             hint_label.setWordWrap(True)
-            hint_font = QFont('Microsoft YaHei UI')
+            hint_font = QFont(UI_FONT)
             hint_font.setPixelSize(note_px)
             hint_label.setFont(hint_font)
             inner.addWidget(hint_label)
@@ -2114,7 +2199,7 @@ class ReminderWindow(QWidget):
             self.countdown_label = QLabel('', card)
             self.countdown_label.setObjectName('countdown')
             self.countdown_label.setAlignment(Qt.AlignHCenter)
-            count_font = QFont('Microsoft YaHei UI')
+            count_font = QFont(UI_FONT)
             count_font.setPixelSize(count_px)
             count_font.setWeight(QFont.Bold)
             self.countdown_label.setFont(count_font)
@@ -2136,7 +2221,7 @@ class ReminderWindow(QWidget):
             esc_label = QLabel(self._esc_hint or "按 ESC 或点击下方按钮可立即继续关机", card)
             esc_label.setObjectName('footnote')
             esc_label.setAlignment(Qt.AlignHCenter)
-            esc_font = QFont('Microsoft YaHei UI')
+            esc_font = QFont(UI_FONT)
             esc_font.setPixelSize(note_px)
             esc_label.setFont(esc_font)
             inner.addWidget(esc_label)
@@ -2144,7 +2229,7 @@ class ReminderWindow(QWidget):
             esc_label = QLabel("按 ESC 或点击按钮关闭" if button_text else "按 ESC 关闭提醒", card)
             esc_label.setObjectName('footnote')
             esc_label.setAlignment(Qt.AlignHCenter)
-            esc_font = QFont('Microsoft YaHei UI')
+            esc_font = QFont(UI_FONT)
             esc_font.setPixelSize(note_px)
             esc_label.setFont(esc_font)
             inner.addWidget(esc_label)
@@ -2158,7 +2243,7 @@ class ReminderWindow(QWidget):
                 self.button = QPushButton(primary_text, card)
                 self.button.setObjectName('primary')
                 self.button.setCursor(Qt.PointingHandCursor)
-                button_font = QFont('Microsoft YaHei UI')
+                button_font = QFont(UI_FONT)
                 button_font.setPixelSize(button_px)
                 button_font.setWeight(QFont.DemiBold)
                 self.button.setFont(button_font)
@@ -2169,7 +2254,7 @@ class ReminderWindow(QWidget):
                 self.snooze_button = QPushButton(f"稍后 {self._snooze_minutes} 分钟", card)
                 self.snooze_button.setObjectName('ghost')
                 self.snooze_button.setCursor(Qt.PointingHandCursor)
-                snooze_font = QFont('Microsoft YaHei UI')
+                snooze_font = QFont(UI_FONT)
                 snooze_font.setPixelSize(button_px)
                 snooze_font.setWeight(QFont.DemiBold)
                 self.snooze_button.setFont(snooze_font)
@@ -2180,7 +2265,7 @@ class ReminderWindow(QWidget):
                 self.extra_button = QPushButton(self._extra_text, card)
                 self.extra_button.setObjectName('ghost')
                 self.extra_button.setCursor(Qt.PointingHandCursor)
-                extra_font = QFont('Microsoft YaHei UI')
+                extra_font = QFont(UI_FONT)
                 extra_font.setPixelSize(button_px)
                 extra_font.setWeight(QFont.DemiBold)
                 self.extra_button.setFont(extra_font)
@@ -2196,7 +2281,7 @@ class ReminderWindow(QWidget):
         self._clock_label = QLabel('', self)
         self._clock_label.setObjectName('clock')
         self._clock_label.setAlignment(Qt.AlignHCenter)
-        clock_font = QFont('Microsoft YaHei UI')
+        clock_font = QFont(UI_FONT)
         clock_font.setPixelSize(note_px)
         clock_font.setLetterSpacing(QFont.AbsoluteSpacing, 1)
         self._clock_label.setFont(clock_font)
@@ -2233,8 +2318,18 @@ class ReminderWindow(QWidget):
         # 有的机器上全屏窗口不会自动成为活动窗口，补一次，保证按钮和 ESC 能收到输入
         self.raise_()
         self.activateWindow()
+        if IS_MAC:
+            # 原生窗口在 show 之后才有：下一轮事件循环再设层级、切到前台
+            QTimer.singleShot(0, self._float_on_mac)
         if getattr(self, '_anim_timer', None):
             self._anim_timer.start(40)
+
+    def _float_on_mac(self):
+        try:
+            if not platform_mac.float_over_everything(self.winId()):
+                _log("提醒窗置顶失败：取不到原生窗口")
+        except Exception as exc:
+            _log(f"提醒窗置顶失败：{exc!r}")
 
     def hideEvent(self, event):
         if getattr(self, '_anim_timer', None):
@@ -2343,14 +2438,14 @@ class ReminderWindow(QWidget):
         """按最长一行自动缩小字号，避免长文案超出卡片"""
         size = base_px
         while size > 30:
-            font = QFont('Microsoft YaHei UI')
+            font = QFont(UI_FONT)
             font.setPixelSize(size)
             font.setWeight(QFont.DemiBold)
             font.setLetterSpacing(QFont.AbsoluteSpacing, 4)
             if QFontMetrics(font).horizontalAdvance(text) <= max_width:
                 return font
             size -= 4
-        font = QFont('Microsoft YaHei UI')
+        font = QFont(UI_FONT)
         font.setPixelSize(30)
         font.setWeight(QFont.DemiBold)
         return font
@@ -2574,14 +2669,16 @@ def _after_boot_closed():
 EWX_POWEROFF = 0x00000008
 EWX_FORCEIFHUNG = 0x00000010
 
-user32 = ctypes.WinDLL('user32', use_last_error=True)
-advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
-kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+# 以下 Win32 接口只在 Windows 上加载：macOS 没有 WinDLL，模块一导入就会失败（关机走 platform_mac）
+if not IS_MAC:
+    user32 = ctypes.WinDLL('user32', use_last_error=True)
+    advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
 
-user32.ExitWindowsEx.argtypes = [ctypes.wintypes.UINT, ctypes.wintypes.DWORD]
-user32.ExitWindowsEx.restype = ctypes.wintypes.BOOL
-advapi32.AbortSystemShutdownW.argtypes = [ctypes.wintypes.LPCWSTR]
-advapi32.AbortSystemShutdownW.restype = ctypes.wintypes.BOOL
+    user32.ExitWindowsEx.argtypes = [ctypes.wintypes.UINT, ctypes.wintypes.DWORD]
+    user32.ExitWindowsEx.restype = ctypes.wintypes.BOOL
+    advapi32.AbortSystemShutdownW.argtypes = [ctypes.wintypes.LPCWSTR]
+    advapi32.AbortSystemShutdownW.restype = ctypes.wintypes.BOOL
 
 DRY_RUN = ('--dry-run' in sys.argv) or os.environ.get('WARNINGWORK_DRY_RUN') == '1'
 # 正在显示的定时关机提醒窗口
@@ -2607,6 +2704,13 @@ def _log_paths():
 
 def app_folders():
     """设置页列出的文件夹：(名称, 路径, 说明)。程序、全部配置与日志都在安装目录里"""
+    if IS_MAC:
+        # macOS 的程序是 .app 包（关于页里有位置），这里列配置目录与登录启动项；日志就在配置目录里
+        return [
+            ("配置目录", app_dir(), "提醒与分类（reminders.json、categories.json）、显示设置"
+                                   "（reminder_options.json）和关机日志都在这里。"),
+            ("登录启动项", get_startup_folder(), "开机自启用的启动项（LaunchAgent）放在这里。"),
+        ]
     folders = [
         ("安装目录", app_dir(), "程序、提醒与分类（reminders.json、categories.json）、显示设置"
                                "（reminder_options.json）和关机日志都在这里。"),
@@ -2662,20 +2766,21 @@ class _TOKEN_PRIVILEGES(ctypes.Structure):
                 ("Privileges", _LUID_AND_ATTRIBUTES * 1)]
 
 
-kernel32.GetCurrentProcess.restype = ctypes.wintypes.HANDLE
-advapi32.OpenProcessToken.argtypes = [ctypes.wintypes.HANDLE, ctypes.wintypes.DWORD,
-                                      ctypes.POINTER(ctypes.wintypes.HANDLE)]
-advapi32.OpenProcessToken.restype = ctypes.wintypes.BOOL
-advapi32.LookupPrivilegeValueW.argtypes = [ctypes.wintypes.LPCWSTR,
-                                           ctypes.wintypes.LPCWSTR,
-                                           ctypes.POINTER(_LUID)]
-advapi32.LookupPrivilegeValueW.restype = ctypes.wintypes.BOOL
-advapi32.AdjustTokenPrivileges.argtypes = [ctypes.wintypes.HANDLE, ctypes.wintypes.BOOL,
-                                           ctypes.POINTER(_TOKEN_PRIVILEGES),
-                                           ctypes.wintypes.DWORD, ctypes.c_void_p,
-                                           ctypes.c_void_p]
-advapi32.AdjustTokenPrivileges.restype = ctypes.wintypes.BOOL
-kernel32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+if not IS_MAC:
+    kernel32.GetCurrentProcess.restype = ctypes.wintypes.HANDLE
+    advapi32.OpenProcessToken.argtypes = [ctypes.wintypes.HANDLE, ctypes.wintypes.DWORD,
+                                          ctypes.POINTER(ctypes.wintypes.HANDLE)]
+    advapi32.OpenProcessToken.restype = ctypes.wintypes.BOOL
+    advapi32.LookupPrivilegeValueW.argtypes = [ctypes.wintypes.LPCWSTR,
+                                               ctypes.wintypes.LPCWSTR,
+                                               ctypes.POINTER(_LUID)]
+    advapi32.LookupPrivilegeValueW.restype = ctypes.wintypes.BOOL
+    advapi32.AdjustTokenPrivileges.argtypes = [ctypes.wintypes.HANDLE, ctypes.wintypes.BOOL,
+                                               ctypes.POINTER(_TOKEN_PRIVILEGES),
+                                               ctypes.wintypes.DWORD, ctypes.c_void_p,
+                                               ctypes.c_void_p]
+    advapi32.AdjustTokenPrivileges.restype = ctypes.wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
 
 
 def _enable_shutdown_privilege():
@@ -2701,14 +2806,15 @@ def _enable_shutdown_privilege():
         kernel32.CloseHandle(token)
 
 
-advapi32.GetTokenInformation.argtypes = [ctypes.wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
-                                         ctypes.wintypes.DWORD,
-                                         ctypes.POINTER(ctypes.wintypes.DWORD)]
-advapi32.GetTokenInformation.restype = ctypes.wintypes.BOOL
-advapi32.LookupPrivilegeNameW.argtypes = [ctypes.wintypes.LPCWSTR, ctypes.POINTER(_LUID),
-                                          ctypes.wintypes.LPWSTR,
-                                          ctypes.POINTER(ctypes.wintypes.DWORD)]
-advapi32.LookupPrivilegeNameW.restype = ctypes.wintypes.BOOL
+if not IS_MAC:
+    advapi32.GetTokenInformation.argtypes = [ctypes.wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                             ctypes.wintypes.DWORD,
+                                             ctypes.POINTER(ctypes.wintypes.DWORD)]
+    advapi32.GetTokenInformation.restype = ctypes.wintypes.BOOL
+    advapi32.LookupPrivilegeNameW.argtypes = [ctypes.wintypes.LPCWSTR, ctypes.POINTER(_LUID),
+                                              ctypes.wintypes.LPWSTR,
+                                              ctypes.POINTER(ctypes.wintypes.DWORD)]
+    advapi32.LookupPrivilegeNameW.restype = ctypes.wintypes.BOOL
 
 
 def enable_held_privileges():
@@ -2834,6 +2940,11 @@ def finish_shutdown():
     if DRY_RUN:
         _log(f"DRY_RUN：已确认关机（{name}），不真正执行")
         return
+    if IS_MAC:
+        _log(f"发起关机（{name}）")
+        platform_mac.shutdown(lambda ok, error: _log(
+            f"已发起关机（{name}）" if ok else f"关机失败（{name}）：{error}"))
+        return
     if not _enable_shutdown_privilege():
         _log("启用 SeShutdownPrivilege 失败")
     if user32.ExitWindowsEx(EWX_POWEROFF | EWX_FORCEIFHUNG, 0):
@@ -2848,6 +2959,8 @@ def cancel_shutdown():
     _log("用户取消了定时关机")
     _shutdown_window = None
     _shutdown_rule = None
+    if IS_MAC:
+        return      # macOS 上倒计时结束前不会发起关机，没有要撤回的系统动作
     if not _enable_shutdown_privilege():
         return
     try:
@@ -2946,6 +3059,9 @@ def next_fire_overall():
             best = target
     return best
 
+MAC_TIMER_STEP_SECONDS = 30
+
+
 def schedule_rules():
     """所有规则共用一个单次定时器，每次重排到最近的一次触发"""
     global rule_timer
@@ -2956,6 +3072,10 @@ def schedule_rules():
     if target is None:
         return
     delay = max(0.0, (target - datetime.now()).total_seconds())
+    if IS_MAC:
+        # macOS 睡眠时 QTimer 的计时会停住，醒来后整体往后推（12 点合盖 1 小时，17:30 的提醒会拖到
+        # 18:30 才检查、因不是 17:30 而被跳过）。每次最多等一小段、到时按墙上时间重算，醒着时就不会错过
+        delay = min(delay, MAC_TIMER_STEP_SECONDS)
     rule_timer = QTimer()
     rule_timer.setSingleShot(True)
     rule_timer.timeout.connect(check_due_rules)
@@ -4711,7 +4831,9 @@ class PreferencesDialog(CardDialog):
         danger_title = QLabel("卸载")
         danger_title.setObjectName("sectionTitle")
         danger_box.addWidget(danger_title)
-        danger_hint = QLabel("会删除全部提醒配置与日志、开机自启、桌面快捷方式与注册表卸载信息，"
+        danger_hint = QLabel("会删除全部提醒配置与日志、登录启动项，然后删除程序本身；删除后不可恢复。"
+                             if IS_MAC else
+                             "会删除全部提醒配置与日志、开机自启、桌面快捷方式与注册表卸载信息，"
                              "然后删除程序目录；删除后不可恢复。")
         danger_hint.setObjectName("hint")
         danger_hint.setWordWrap(True)
@@ -4853,7 +4975,8 @@ class PreferencesDialog(CardDialog):
         line_box.addWidget(path_label, 1)
         open_btn = self.make_button("打开")
         open_btn.setEnabled(exists)
-        open_btn.setToolTip(t("在资源管理器里打开") if exists else t("这个文件夹还没有建立"))
+        open_btn.setToolTip(t("在访达里打开" if IS_MAC else "在资源管理器里打开")
+                            if exists else t("这个文件夹还没有建立"))
         open_btn.clicked.connect(lambda _=False, folder=path: self._open_folder(folder))
         line_box.addWidget(open_btn, 0, Qt.AlignTop)
 
@@ -5039,7 +5162,7 @@ class AboutDialog(CardDialog):
         info_box.addWidget(self.field_row("版本", version_label))
         build_label = QLabel(build_time_text())
         info_box.addWidget(self.field_row("构建时间", build_label))
-        location = installed_root() or app_dir()
+        location = (platform_mac.app_bundle() if IS_MAC else None) or installed_root() or app_dir()
         location_label = QLabel(location)
         location_label.setObjectName("hint")
         location_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -5089,7 +5212,8 @@ class AboutDialog(CardDialog):
         self.check_btn = self.make_button("检查更新")
         self.check_btn.clicked.connect(self.check_update)
         update_row.addWidget(self.check_btn)
-        self.install_btn = self.make_button("下载并安装", primary=True)
+        # macOS 第一期不做自动替换 .app：按钮直接打开发布页，自己下载新的 .dmg
+        self.install_btn = self.make_button("前往下载" if IS_MAC else "下载并安装", primary=True)
         self.install_btn.clicked.connect(self.download_and_install)
         self.install_btn.hide()
         update_row.addWidget(self.install_btn)
@@ -5130,8 +5254,12 @@ class AboutDialog(CardDialog):
         self._set_busy(False)
         self.release = release
         if newer_version(release.get("version")):
-            self._set_status(t("发现新版本 {0}（当前 {1}），可直接下载安装，会自动关闭程序并重开。")
-                             .format(release['version'], APP_VERSION))
+            if IS_MAC:
+                self._set_status(t("发现新版本 {0}（当前 {1}），点「前往下载」到发布页下载新的 .dmg，"
+                                   "打开后拖进「应用程序」替换即可。").format(release['version'], APP_VERSION))
+            else:
+                self._set_status(t("发现新版本 {0}（当前 {1}），可直接下载安装，会自动关闭程序并重开。")
+                                 .format(release['version'], APP_VERSION))
             self.install_btn.show()
         else:
             self._set_status(t("已是最新版本（{0}）。").format(APP_VERSION))
@@ -5142,6 +5270,9 @@ class AboutDialog(CardDialog):
 
     def download_and_install(self):
         if self._busy or not self.release:
+            return
+        if IS_MAC:
+            open_in_browser(APP_RELEASES_URL)
             return
         folder = os.path.join(tempfile.gettempdir(), f"yisi-timer-update-{self.release['version']}")
         os.makedirs(folder, exist_ok=True)
@@ -5250,9 +5381,14 @@ def _prompt_update(release):
         return
     if _about_window is not None and _about_window.isVisible():
         return
-    message = t("发现新版本 {0}（当前 {1}）。更新会下载安装包，核对签名后自动安装并重启程序；"
-                "提醒、分类与设置都保留。").format(release['version'], APP_VERSION)
-    dialog = MessageDialog(None, "发现新版本", message, ok_text="立即更新", cancel_text="以后再说")
+    if IS_MAC:
+        message = t("发现新版本 {0}（当前 {1}）。点「前往下载」打开发布页，下载新的 .dmg 后拖进"
+                    "「应用程序」替换即可；提醒、分类与设置都保留。").format(release['version'], APP_VERSION)
+    else:
+        message = t("发现新版本 {0}（当前 {1}）。更新会下载安装包，核对签名后自动安装并重启程序；"
+                    "提醒、分类与设置都保留。").format(release['version'], APP_VERSION)
+    dialog = MessageDialog(None, "发现新版本", message,
+                           ok_text="前往下载" if IS_MAC else "立即更新", cancel_text="以后再说")
     dialog.setWindowIcon(create_icon())
     dialog.accepted.connect(lambda: open_about().install_release(release))
     _update_prompt = dialog
@@ -5784,6 +5920,17 @@ def install_pointer_cursor(application):
     return filter_obj
 
 
+def apply_mac_app_style(application):
+    """macOS：界面全由样式表自绘，原生样式与按控件类型配的字体反而会让版式和 Windows 对不上。
+    · 原生样式按原生勾选框尺寸、布局边距排版，样式表换成 16px 图标 + 8px 间距后文字会压到下一个勾选框上；
+      Fusion 的尺寸算法与 Windows 一致。
+    · 平台给 QToolButton 等配了 11pt 小字号（其它控件 13pt）；不带类名 setFont 会清掉这份按类型的字体表。"""
+    if not IS_MAC:
+        return
+    application.setStyle('Fusion')
+    application.setFont(application.font())
+
+
 def main():
     global app, tray, menu
     # 高分屏下按缩放比例布局，否则全屏窗口会比实际屏幕大、只显示一部分
@@ -5799,6 +5946,8 @@ def main():
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     install_pointer_cursor(app)
+    if IS_MAC:
+        apply_mac_app_style(app)
 
     # 维护用：命令行验证更新包（打包后确认 cryptography 有没有被带进去）
     if '--verify-update' in sys.argv:
@@ -5832,8 +5981,11 @@ def main():
     update_timer.start()
     _log("启动：规则 %s 条，自启=%s" % (
         len([r for r in rules if r.get('enabled', True)]), is_startup_enabled()))
-    # 不需要用户授权的特权启动时就全部打开；需要授权的（装在要管理员才能写的位置）由安装程序请求
-    _log("启动时已启用特权：%s" % ("、".join(enable_held_privileges()) or "（无）"))
+    if IS_MAC:
+        refresh_launch_agent()
+    else:
+        # 不需要用户授权的特权启动时就全部打开；需要授权的（装在要管理员才能写的位置）由安装程序请求
+        _log("启动时已启用特权：%s" % ("、".join(enable_held_privileges()) or "（无）"))
 
     tray = QSystemTrayIcon()
     tray.setIcon(create_icon())
@@ -5842,7 +5994,9 @@ def main():
     menu.setStyleSheet(menu_qss())
     update_menu()
     tray.setContextMenu(menu)
-    tray.activated.connect(on_tray_activated)
+    if not IS_MAC:
+        # macOS 菜单栏图标单击就弹菜单，再接单击打开首页会两样一起出来；首页从菜单「打开设置」进
+        tray.activated.connect(on_tray_activated)
     tray.show()
 
     schedule_rules()
