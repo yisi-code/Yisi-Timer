@@ -73,6 +73,7 @@ def run_source(out):
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+    w.apply_mac_app_style(app)   # 与 main() 相同
     w.app = app
 
     def pump(seconds):
@@ -192,9 +193,22 @@ def run_source(out):
     home_window = w._settings_window
     pump(1.0)
     grab(home_window, "01-首页.png")
+    from PyQt5.QtGui import QFontInfo
+    from PyQt5.QtWidgets import QPushButton, QToolButton
+    add_btn = next(b for b in home_window.findChildren(QToolButton) if b.text().startswith("＋ 新增"))
+    rename_btn = next(b for b in home_window.findChildren(QPushButton) if b.text() == "重命名")
+    add_px, rename_px = QFontInfo(add_btn.font()).pixelSize(), QFontInfo(rename_btn.font()).pixelSize()
+    check(add_px == rename_px, f"「＋ 新增」与「重命名」字号一致（{add_px}px / {rename_px}px）")
     prefs = w.PreferencesDialog(home_window)
     prefs.show()
     pump(0.8)
+    boxes = [prefs.weekday_check, prefs.lunar_check, prefs.ganzhi_check, prefs.zodiac_check]
+    for box in boxes:
+        need = box.fontMetrics().horizontalAdvance(box.text()) + 16 + 8
+        check(box.width() >= need, f"勾选框「{box.text()}」放得下文字（宽 {box.width()}，至少 {need}）")
+    for left, right in zip(boxes, boxes[1:]):
+        check(left.geometry().right() < right.geometry().left(),
+              f"勾选框「{left.text()}」与「{right.text()}」不重叠（{left.geometry().right()} < {right.geometry().left()}）")
     grab(prefs, "02-设置-文件夹与卸载.png")
     prefs.close()
     about = w.open_about(home_window)

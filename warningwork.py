@@ -5920,6 +5920,17 @@ def install_pointer_cursor(application):
     return filter_obj
 
 
+def apply_mac_app_style(application):
+    """macOS：界面全由样式表自绘，原生样式与按控件类型配的字体反而会让版式和 Windows 对不上。
+    · 原生样式按原生勾选框尺寸、布局边距排版，样式表换成 16px 图标 + 8px 间距后文字会压到下一个勾选框上；
+      Fusion 的尺寸算法与 Windows 一致。
+    · 平台给 QToolButton 等配了 11pt 小字号（其它控件 13pt）；不带类名 setFont 会清掉这份按类型的字体表。"""
+    if not IS_MAC:
+        return
+    application.setStyle('Fusion')
+    application.setFont(application.font())
+
+
 def main():
     global app, tray, menu
     # 高分屏下按缩放比例布局，否则全屏窗口会比实际屏幕大、只显示一部分
@@ -5935,6 +5946,8 @@ def main():
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     install_pointer_cursor(app)
+    if IS_MAC:
+        apply_mac_app_style(app)
 
     # 维护用：命令行验证更新包（打包后确认 cryptography 有没有被带进去）
     if '--verify-update' in sys.argv:

@@ -2,6 +2,7 @@
 
 给 Windows 用的桌面小工具：按分类管理上下班打卡提醒、开机提醒和定时关机。提醒是全屏卡片，
 带农历、干支年和生肖；到点弹出来，按 ESC 或点按钮关掉，没理会就隔几秒再弹一次，直到你确认。
+macOS（Apple Silicon）版在测试中，差别见下文「macOS 版」。
 
 **下载最新版：<https://github.com/yisi-code/Yisi-Timer/releases/latest>**
 （GitHub 慢时可以用 Gitee 镜像：<https://gitee.com/yisi-code/yisi-timer/releases>，仓库名在 Gitee 上显示为「yisi-定时工具」，网址路径是 `yisi-timer`，内容相同）
@@ -48,6 +49,27 @@
 
 装完是 `D:\Apps\倚肆工具\yisi-定时工具.exe`；无声卸载用 `yisi-定时工具.exe --uninstall --yes`。
 
+## macOS 版（测试中）
+
+目前只打 Apple Silicon（M 系列芯片）的包，需要 macOS 11 或更新。
+
+1. 在发布页下载 `yisi-timer-mac-<版本>.dmg`，打开后把「yisi-定时工具」拖进「应用程序」。
+2. 程序没有 Apple 开发者签名，第一次打开会提示无法验证开发者：到「系统设置 → 隐私与安全性」
+   最下面点「仍要打开」（较早的系统也可以在「应用程序」里右键程序 →「打开」）。只需一次。
+3. 程序常驻在屏幕顶部的菜单栏（不在程序坞里）；点图标出菜单，「打开设置」进首页。
+
+和 Windows 版的差别：
+
+| 项目 | macOS 上的做法 |
+|---|---|
+| 配置位置 | `~/Library/Application Support/yisi-定时工具/`（提醒、分类、显示设置、关机日志）；设置页「文件夹」里能直接在访达打开 |
+| 开机自启 | 写登录启动项 `~/Library/LaunchAgents/com.yisi-code.yisi-timer.plist`，下次登录生效；程序挪了位置会自动更正 |
+| 定时关机 | 倒计时结束后让「系统事件」执行关机；第一次会弹系统授权框，要点「好」，否则关不了机。有未保存文档的程序可能会拦下这次关机 |
+| 全屏提醒 | 盖在菜单栏、程序坞和别的程序的全屏窗口之上，所有桌面空间都能看到 |
+| 合盖睡眠 | 醒着时到点照常提醒；睡眠期间错过的提醒不补弹（和 Windows 一致） |
+| 更新 | 能自动检查新版本，但不自动安装：点「前往下载」到发布页下载新的 .dmg，拖进「应用程序」替换即可，配置保留 |
+| 卸载 | 设置页「卸载」：删配置、日志与登录启动项，退出后删除程序本身 |
+
 ## 从源码构建
 
 需要 Windows 与 Python 3.14（只用标准库 + PyQt5 + zhdate + cryptography，没有其它运行时依赖）。
@@ -64,6 +86,16 @@ python -m venv .venv
 
 `打包.ps1` 是维护者本机用的脚本（里面是本机的 Python 与密钥路径），不随仓库分发。
 
+macOS 版只能在 macOS 上打包。仓库里的 GitHub Actions（`.github/workflows/macos.yml`）在推
+`feat/macos-*` 分支或手动触发时，用 macOS 机器跑自检（`ci/mac_smoke.py`）、打 `.app` 与 `.dmg`，
+产物在 Actions 页的 Artifacts 里。自己在 Mac 上打包：
+
+```bash
+python3 -m pip install PyQt5 zhdate cryptography pyinstaller
+python3 ci/mac_smoke.py source ci-out/source          # 源码自检（关机只写日志）
+python3 -m PyInstaller --noconfirm --clean "yisi-定时工具-mac.spec"   # 产出 dist/yisi-定时工具.app
+```
+
 ## 更新签名
 
 发版时的安装包用 P-256 私钥签一份清单，程序里内置对应公钥，只接受签名、大小与 SHA256 都对得上的包：
@@ -76,8 +108,13 @@ python -I 发布签名.py verify <公钥.txt> "安装 yisi-定时工具.exe"    
 
 私钥不进仓库（保存在维护者本机的密钥目录里）。清单格式与校验细节见 `发布签名.py` 顶部说明。
 
-发版时把安装包与 `.sig` 一起上传；客户端按**扩展名**挑资产（`.exe` / `.sig`），
-所以资产名用 ASCII 最稳（GitHub 会把中文名改写成 `yisi-.-<版本>.exe`）。
+发版时把安装包与 `.sig` 一起上传；客户端按**扩展名**挑资产（Windows 挑 `.exe` / `.exe.sig`，
+macOS 挑 `.dmg` / `.dmg.sig`），所以资产名用 ASCII 最稳（GitHub 会把中文名改写成 `yisi-.-<版本>.exe`）。
+
+macOS 的 `.dmg` 签名时用 `yisi-定时工具.dmg` 这个名字签（清单里记的文件名），上传时改名为
+**`yisi-timer-mac-<版本>.dmg`** 与 `yisi-timer-mac-<版本>.dmg.sig`。名字必须以 `yisi-timer-mac-` 开头：
+v1.3.2 及以前的 Windows 客户端会挑「排序后第一个 `.sig`」，写成 `yisi-timer-<版本>-mac.dmg.sig`
+会排在 `.exe.sig` 前面，老客户端拿错签名，自动更新就失败了。
 
 ## 目录
 
@@ -88,6 +125,10 @@ yisi-定时工具.spec        主程序打包配置
 安装 yisi-定时工具.spec    安装程序打包配置（内嵌主程序与默认配置）
 defaults/                 安装时写入的默认配置（空规则、空分类、默认选项）
 发布签名.py               发版签名工具（keygen / sign / verify）
+platform_mac.py           macOS 的系统交互：配置目录、登录自启、关机、提醒置顶、卸载
+yisi-定时工具-mac.spec    macOS 打包配置（.app，含 Info.plist）
+ci/mac_smoke.py           macOS 自检（CI 上跑）
+.github/workflows/        macOS 构建与自检的 GitHub Actions
 ```
 
 ## 许可
